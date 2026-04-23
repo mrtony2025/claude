@@ -1,111 +1,133 @@
 # SOP: AI Marketing Agent – Fashion Content Campaign
-**Version:** 1.0 | **Date:** 2026-04-23 | **Owner:** AI Worker Team
+**Version:** 2.0 | **Date:** 2026-04-23 | **Owner:** AI Worker Team
+**Architecture:** Claude Computer Use (không cần Higgsfield/Kling API riêng)
 
 ---
 
 ## 1. Mục tiêu
 
-Tự động hóa toàn bộ quy trình tạo content marketing thời trang (ảnh + video) từ một tấm ảnh sản phẩm, sử dụng Claude Code làm "não" điều phối, Higgsfield để generate ảnh, và Kling 3.0 để render video.
+Tự động hóa toàn bộ quy trình tạo content marketing thời trang (ảnh + video) từ một tấm ảnh sản phẩm.  
+Agent **điều khiển browser như người thật** — mở Higgsfield.ai, gõ prompt, click generate, chọn ảnh, rồi sang Kling để tạo video.
 
-**Thời gian chạy mục tiêu:** 10–20 phút / campaign.  
-**Đầu vào:** 1–5 ảnh sản phẩm gốc.  
-**Đầu ra:** Bộ ảnh + video sẵn sàng đăng TikTok / Instagram / Facebook.
-
----
-
-## 2. Vai trò & Công cụ
-
-| Vai trò         | Công cụ                       | Trách nhiệm                                         |
-|-----------------|-------------------------------|-----------------------------------------------------|
-| Orchestrator    | Claude (Sonnet 4.6 / Opus 4.7)| Phân tích brand, viết prompt, đánh giá, điều phối  |
-| Image Generator | Higgsfield API                | Mass generate ảnh fashion từ prompt                 |
-| Video Renderer  | Kling 3.0 API                 | Chuyển ảnh đã chọn → video cinematic               |
-| Runtime         | Claude Code CLI               | Chạy code, gọi API, lưu file, tự kiểm tra output   |
+**Thời gian chạy:** 10–20 phút hoàn toàn tự động.  
+**Đầu vào:** 1–6 ảnh sản phẩm gốc + tên collection (tùy chọn).  
+**Đầu ra:** Thư mục ảnh + video sẵn đăng TikTok / Instagram / Facebook.
 
 ---
 
-## 3. Quy trình chuẩn (SOP Flow)
+## 2. Kiến trúc thực tế (từ video demo)
+
+```
+┌─────────────────────────────────────────────────────────┐
+│                  CLAUDE COMPUTER USE                    │
+│  (Claude Opus 4.7 + computer_20250124 tool)             │
+│                                                         │
+│  Nhận screenshot → Quyết định action → Thực thi        │
+│  click / type / scroll / screenshot / key               │
+└────────────────────────┬────────────────────────────────┘
+                         │ điều khiển browser
+          ┌──────────────┼──────────────┐
+          ▼              ▼              ▼
+   higgsfield.ai     kling.ai    local filesystem
+   (Image Gen)       (Video)     (download ảnh/video)
+```
+
+**Điểm mấu chốt từ log Computer Use trong video:**
+- `"Triple-clicked at (295, 770)"` → chọn toàn bộ text prompt cũ để ghi đè
+- `"Typed 'TaiOn, full body shot…'"` → Claude tự gõ prompt chi tiết
+- `"Successfully captured screenshot of region…"` → tự chụp màn hình để đánh giá ảnh
+- Character **"TaiOn"** đã được preset sẵn trên Higgsfield (không cần tạo model mới mỗi lần)
+- Higgsfield plan: **Nano Banana Pro** — 24 generations song song + Boost Speed
+
+---
+
+## 3. Quy trình chuẩn (SOP Flow v2)
 
 ```
 [INPUT]
-  └─ Ảnh sản phẩm + tên brand (+ style brief tùy chọn)
+  └─ Ảnh sản phẩm + instruction của user
+  └─ "Tạo cho mình một chiến dịch chụp ảnh hoàn chỉnh cho tất cả những sản phẩm này"
          │
          ▼
-[BƯỚC 1] BRAND RESEARCH & VISUAL IDENTITY
-  • Claude phân tích ảnh sản phẩm (màu sắc, chất liệu, phong cách)
-  • Research brand positioning (luxury / streetwear / minimalist / …)
-  • Xác định target audience & mood board reference
-  • Output: Brand Brief JSON
+[BƯỚC 1] AGENT KHỞI TẠO & BRAND RESEARCH
+  • Claude nhận ảnh, phân tích visual identity (vision)
+  • Set character mặc định ("TaiOn" hoặc character phù hợp brand)
+  • Xác định: màu sắc chủ đạo, phong cách, target audience
+  • Output: brand_brief nội bộ (không lưu file)
          │
          ▼
-[BƯỚC 2] PROMPT ENGINEERING
-  • Tạo 5–10 prompt variants per visual style:
-      - Studio clean white
-      - Outdoor lifestyle
-      - Urban street
-      - Editorial magazine
-      - Golden hour / moody
-  • Mỗi prompt gồm: subject + environment + lighting + camera + mood
-  • Output: prompts.json (danh sách prompt được đánh số)
+[BƯỚC 2] VIẾT PROMPT CHI TIẾT
+  • Claude tự viết prompt dài, chuyên nghiệp cho mỗi style:
+      - Subject: character name + full body shot + outfit description
+      - Environment: studio / outdoor / urban / editorial
+      - Lighting: golden hour / softbox / neon...
+      - Camera: Sony A7R5 85mm / Hasselblad...
+      - Mood & quality tags
+  • Output: danh sách 3–5 prompts (trong memory của agent)
          │
          ▼
-[BƯỚC 3] MASS IMAGE GENERATION (Higgsfield)
-  • Gọi Higgsfield API với từng prompt (batch 10–20 ảnh)
-  • Lưu toàn bộ ảnh vào /output/images/raw/
-  • Ghi log generation_log.json (prompt ↔ file)
+[BƯỚC 3] MỞ HIGGSFIELD & GENERATE ẢNH
+  • Computer Use: navigate đến higgsfield.ai
+  • Chọn character preset ("TaiOn")
+  • Triple-click prompt field → gõ prompt đã soạn
+  • Bật Boost Speed, set 24 generations
+  • Click Generate → đợi (~2–4 phút)
+  • Screenshot toàn bộ kết quả
          │
          ▼
-[BƯỚC 4] AI IMAGE EVALUATION & SELECTION
-  • Claude đọc từng ảnh (vision), chấm điểm 1–10 theo:
-      - Brand alignment (30%)
-      - Composition & aesthetics (30%)
-      - Product visibility (25%)
-      - Marketability / scroll-stop power (15%)
-  • Chọn top 3–5 ảnh / style
-  • Output: selected_images.json + /output/images/selected/
+[BƯỚC 4] TỰ ĐÁNH GIÁ & CHỌN ẢNH
+  • Claude vision phân tích screenshot lưới ảnh
+  • Chọn top ảnh dựa trên:
+      - Brand alignment, composition, product visibility, scroll-stop power
+  • Computer Use: click từng ảnh → download về máy
+  • Lặp lại cho style tiếp theo nếu cần
          │
          ▼
-[BƯỚC 5] VIDEO GENERATION (Kling 3.0)
-  • Đẩy từng ảnh đã chọn vào Kling 3.0 API
-  • Motion settings: slow zoom / parallax / runway walk (tùy style)
-  • Output: /output/videos/
+[BƯỚC 5] GENERATE VIDEO (Kling 3.0)
+  • Computer Use: navigate đến kling.ai hoặc Cinema Studio 3.0
+  • Upload từng ảnh đã chọn
+  • Chọn motion preset phù hợp style
+  • Generate → download video
          │
          ▼
-[BƯỚC 6] FINAL PACKAGING
-  • Tạo campaign_report.md:
-      - Danh sách ảnh + video + prompt tương ứng
-      - Gợi ý caption / hashtag cho từng platform
-      - Gợi ý A/B test pair (2 ảnh cùng style khác góc)
-  • Zip toàn bộ output → campaign_<brand>_<date>.zip
+[BƯỚC 6] HOÀN THÀNH
+  • Tất cả ảnh + video đã download về thư mục local
+  • Agent báo cáo: số lượng ảnh, video, thời gian chạy
+  • Sẵn sàng đăng social
 ```
 
 ---
 
 ## 4. Chi tiết từng bước
 
-### Bước 1 – Brand Research
+### Bước 1 – Brand Research & Character Setup
 
-**Trigger:** Agent nhận ảnh sản phẩm + instruction từ user.
-
-**Claude thực hiện:**
+**System prompt nội dung:**
 ```
-- Dùng vision để đọc ảnh: màu chủ đạo, texture, silhouette
-- Gọi web_search (nếu có) hoặc dùng kiến thức nội tại:
-    + Xác định phong cách: luxury / casual / athleisure / ...
-    + Xác định demographic: Gen Z / Millennial / Premium adult
-- Viết brand_brief.json
+You are a professional fashion marketing agent. Your job is to:
+1. Analyze product images using your vision capability
+2. Research the brand's visual identity
+3. Write detailed, high-quality prompts for Higgsfield
+4. Navigate web interfaces to generate images and videos
+5. Evaluate outputs and download the best results
+
+You have access to a computer tool to control the browser.
+Always work methodically and verify each action was successful via screenshot.
 ```
 
-**Output mẫu (`brand_brief.json`):**
+**Character "TaiOn" preset (ví dụ thực tế từ video):**
+- Nam, kính mắt, tóc dài, phong cách editorial/streetwear
+- Đã được lưu sẵn trên Higgsfield account → chỉ cần chọn từ dropdown
+
+**Brand brief output (internal):**
 ```json
 {
-  "brand_name": "Right Hip Fashion",
-  "style_category": "urban-streetwear",
-  "color_palette": ["#1a1a2e", "#e94560", "#f5f5f5"],
-  "target_audience": "Gen Z, 18-28, fashion-forward",
-  "mood": ["edgy", "confident", "urban"],
-  "visual_references": ["Supreme SS24", "Adidas Originals editorial"],
-  "avoid": ["overly formal", "corporate look"]
+  "collection": "Outfits 25aw",
+  "style": "urban-editorial",
+  "color_palette": ["muted tones", "plaid", "earth tones"],
+  "key_pieces": ["plaid coat", "cargo pants", "beret", "vest"],
+  "visual_reference": "Acne Studios SS25 editorial",
+  "preferred_character": "TaiOn"
 }
 ```
 
@@ -113,161 +135,154 @@ Tự động hóa toàn bộ quy trình tạo content marketing thời trang (�
 
 ### Bước 2 – Prompt Engineering
 
-**Cấu trúc prompt chuẩn cho Higgsfield:**
+**Cấu trúc prompt chuẩn cho Higgsfield (trích từ video):**
 ```
-[SUBJECT]: [mô tả sản phẩm chi tiết], worn by [model description],
-[ENVIRONMENT]: [location/background],
-[LIGHTING]: [ánh sáng],
-[CAMERA]: [góc chụp, lens],
-[STYLE]: [phong cách hình ảnh],
-[MOOD]: [cảm xúc tổng thể],
-[QUALITY TAGS]: ultra-realistic, 8K, fashion editorial, sharp details
+TaiOn, full body shot, wearing [outfit description],
+[environment — e.g. "minimalist studio with seamless white backdrop"],
+[lighting — e.g. "soft diffused window light with subtle shadow"],
+[camera — e.g. "shot on Sony A7R5 85mm f/1.4"],
+fashion editorial photography, sharp fabric texture, ultra-realistic,
+8K resolution, magazine cover quality, no watermark
 ```
 
-**Ví dụ prompt thực tế:**
+**Negative prompt chuẩn:**
 ```
-Black oversized bomber jacket with embroidered logo patch, worn by a confident young woman,
-urban rooftop at dusk with city lights blurring in background,
-warm golden-hour backlight with subtle neon rim light,
-shot on Sony A7R5 with 85mm f/1.4, slight low angle,
-high-fashion editorial style,
-bold and empowered mood,
-ultra-realistic, 8K, sharp fabric details, magazine cover quality
+blurry, low quality, extra limbs, distorted face, watermark,
+wrong proportions, bad anatomy, overexposed, underexposed
+```
+
+**Ví dụ thực tế từ video (plaid coat outfit):**
+```
+TaiOn, full body shot, wearing an oversized beige plaid wool coat
+with wide lapels over a cream turtleneck sweater and dark slim trousers,
+clean minimal studio backdrop gradient from white to light grey,
+professional softbox lighting setup, slight shadow on one side for depth,
+shot on Hasselblad X2D 90mm lens, mid-angle eye-level,
+high fashion editorial, Acne Studios aesthetic,
+ultra-realistic 8K, sharp wool texture details
 ```
 
 ---
 
-### Bước 3 – Image Generation
+### Bước 3 – Higgsfield Interface (Computer Use)
 
-**Higgsfield API params chuẩn:**
-```json
+**Sequence of Computer Use actions:**
+```
+1. screenshot()                           → verify current state
+2. navigate("https://higgsfield.ai")     → open website
+3. screenshot()                           → confirm page loaded
+4. click(character_dropdown)             → open character selector
+5. click("TaiOn")                        → select preset character
+6. triple_click(prompt_field)            → select all existing text
+7. type(generated_prompt)               → paste new prompt
+8. click(negative_prompt_field)
+9. triple_click(negative_prompt_field)
+10. type(negative_prompt)
+11. click(boost_speed_toggle)            → enable Boost Speed
+12. set_value(count_slider, 24)          → 24 parallel generations
+13. click(generate_button)
+14. wait_and_screenshot(interval=30s)    → monitor progress
+15. screenshot()                          → capture full results grid
+```
+
+**Higgsfield Plan cần thiết:**
+- **Nano Banana Pro** (hoặc tương đương) — hỗ trợ 24 parallel generations + Boost Speed
+- Không cần API key riêng — đăng nhập browser bình thường
+
+---
+
+### Bước 4 – Image Evaluation via Screenshot
+
+**Claude phân tích screenshot lưới ảnh:**
+```
+Đây là screenshot kết quả từ Higgsfield. Phân tích từng ảnh và:
+1. Đánh số từng ảnh (trái → phải, trên → dưới)
+2. Chấm điểm mỗi ảnh 1-10 theo: brand fit, composition, product visibility
+3. Liệt kê những ảnh đạt ≥7 điểm để download
+4. Mô tả vị trí pixel gần đúng của từng ảnh cần click-download
+
+Trả về JSON:
 {
-  "model": "higgsfield-fashion-v2",
-  "prompt": "<generated_prompt>",
-  "negative_prompt": "blurry, low quality, distorted face, wrong anatomy, watermark",
-  "width": 1080,
-  "height": 1350,
-  "steps": 30,
-  "cfg_scale": 7.5,
-  "seed": -1,
-  "num_images": 4
+  "selected": [
+    {"index": 3, "score": 8.5, "position": "row 1, col 3", "notes": "best lighting"},
+    ...
+  ],
+  "skip": [1, 2, 5, ...]
 }
 ```
 
-**Batch strategy:** Chạy 5 prompt × 4 ảnh = 20 ảnh / round. Agent tự retry nếu API fail.
-
----
-
-### Bước 4 – Image Evaluation
-
-**Scoring rubric (Claude Vision):**
-
-| Tiêu chí               | Trọng số | Mô tả                                              |
-|------------------------|----------|----------------------------------------------------|
-| Brand alignment        | 30%      | Màu sắc, mood, style khớp brand brief             |
-| Composition            | 30%      | Rule of thirds, visual hierarchy, framing          |
-| Product visibility     | 25%      | Sản phẩm rõ ràng, không bị che khuất              |
-| Scroll-stop power      | 15%      | Khả năng thu hút ánh nhìn trên feed social        |
-
-**Threshold:** Chỉ chọn ảnh có score ≥ 7.0/10.
-
----
-
-### Bước 5 – Video Generation
-
-**Kling 3.0 API params chuẩn:**
-```json
-{
-  "model": "kling-3.0",
-  "image_url": "<selected_image_path>",
-  "motion_type": "slow_zoom_in",
-  "duration": 5,
-  "fps": 24,
-  "resolution": "1080x1350",
-  "motion_strength": 0.6,
-  "camera_movement": "subtle_parallax"
-}
+**Download sequence:**
 ```
-
-**Motion presets theo style:**
-- Studio clean → `subtle_zoom` + strength 0.3
-- Outdoor lifestyle → `parallax` + strength 0.5
-- Urban street → `handheld_shake` + strength 0.4
-- Editorial → `slow_dolly` + strength 0.4
-
----
-
-### Bước 6 – Final Packaging
-
-**campaign_report.md template:**
-```markdown
-# Campaign Report – [Brand] – [Date]
-
-## Selected Assets
-| # | File | Style | Score | Prompt |
-|---|------|-------|-------|--------|
-| 1 | img_001.jpg | Urban street | 8.7 | ... |
-...
-
-## Video Assets
-| # | Video File | Source Image | Motion | Duration |
-|---|------------|--------------|--------|---------|
-
-## Platform Recommendations
-- **TikTok:** Use videos 1, 3 (most dynamic motion)
-- **Instagram Feed:** Use images 2, 4 (best composition)
-- **Instagram Story:** Crop images to 9:16
-
-## A/B Test Pairs
-- Pair A vs B: Same product, different lighting mood
-- Pair C vs D: Studio vs outdoor background
-
-## Suggested Captions
-[Style: Urban Street]
-"Your city. Your rules. 🖤 #StreetFashion #OOTD"
+for each selected image:
+    right_click(image_position)
+    click("Save image as...")
+    type(filename)   → e.g. "outfit_plaid_001.jpg"
+    click("Save")
 ```
 
 ---
 
-## 5. Error Handling & Retry Logic
+### Bước 5 – Kling 3.0 / Cinema Studio 3.0
 
-| Lỗi                          | Hành động                                          |
-|------------------------------|----------------------------------------------------|
-| Higgsfield API timeout       | Retry 3 lần, backoff 5s/10s/20s                    |
-| Ảnh generate bị distorted    | Re-generate với seed mới + tăng cfg_scale lên 8.5  |
-| Không ảnh nào đạt score ≥7   | Refine top 3 prompt và generate lại round 2        |
-| Kling API fail               | Log lỗi, skip video, vẫn deliver ảnh               |
-| Claude vision không đọc được | Fallback: chọn ngẫu nhiên top 5, flag for review   |
-
----
-
-## 6. Chi phí ước tính / campaign
-
-| Dịch vụ        | Đơn vị          | Số lượng  | Ước tính    |
-|----------------|-----------------|-----------|-------------|
-| Claude API     | ~$0.003/1K token| ~100K tokens | ~$0.30   |
-| Higgsfield     | ~$0.05/image    | 20 images | ~$1.00      |
-| Kling 3.0      | ~$0.15/video    | 5 videos  | ~$0.75      |
-| **Tổng**       |                 |           | **~$2.05**  |
-
-So với thuê photographer: 1 buổi chụp = $200–$500+.
+**Computer Use sequence cho mỗi ảnh:**
+```
+1. navigate("https://kling.ai")
+2. click("Image to Video")
+3. click("Upload")  → upload ảnh đã chọn
+4. select(motion_preset)  → "Slow zoom" / "Parallax" / "Cinematic"
+5. set(duration, 5s)
+6. set(quality, "4K")
+7. click("Generate")
+8. poll(every=15s)  → wait for completion
+9. click("Download")
+```
 
 ---
 
-## 7. KPIs đo lường thành công
+## 5. So sánh v1 (API) vs v2 (Computer Use)
 
-- Time-to-campaign: < 20 phút
-- Image selection rate: ≥ 25% ảnh đạt threshold 7/10
-- Campaign output: ≥ 3 ảnh + ≥ 3 video / campaign
-- Re-run rate: < 20% campaign cần chạy lại
+| Tiêu chí          | v1 (API clients)              | v2 (Computer Use)                    |
+|-------------------|-------------------------------|--------------------------------------|
+| Setup             | Cần API key Higgsfield + Kling| Chỉ cần đăng nhập browser            |
+| Giá               | Pay per API call              | Trả theo plan (Nano Banana Pro)      |
+| Độ phức tạp code  | Phức tạp (custom clients)     | Đơn giản (1 agent loop)              |
+| Linh hoạt         | Bị giới hạn bởi API           | Dùng được bất kỳ tính năng UI nào   |
+| Debugging         | Khó (API errors)              | Dễ (screenshot mỗi bước)             |
+| Ổn định           | Cao (API ít thay đổi)         | Trung bình (UI có thể thay đổi)      |
+| **Phù hợp với**   | Scale lớn, production         | Demo nhanh, personal use, 1–5 runs/ngày |
 
 ---
 
-## 8. Mở rộng (Roadmap)
+## 6. Chi phí ước tính / campaign (v2)
 
-| Phase | Tính năng                                      | ETA     |
-|-------|------------------------------------------------|---------|
-| v1.0  | Single product, 5 styles, basic video          | Now     |
-| v1.5  | Multi-product batch, custom brand voice        | Q3 2026 |
-| v2.0  | Auto-post to TikTok/IG, A/B analytics loop     | Q4 2026 |
-| v3.0  | Real-time trend injection (trending sounds/hashtags) | 2027 |
+| Dịch vụ              | Chi phí                          |
+|----------------------|----------------------------------|
+| Claude Opus 4.7      | ~$0.50–1.00 (tokens + CU steps) |
+| Higgsfield Pro plan  | ~$30–50/tháng (unlimited trong plan) |
+| Kling.ai             | ~$0.15/video × 5 = $0.75        |
+| **Tổng / campaign**  | **~$1.25–1.75** (amortized)     |
+
+---
+
+## 7. Điều kiện tiên quyết
+
+```
+✅ Tài khoản Anthropic (Claude Opus 4.7 với Computer Use enabled)
+✅ Tài khoản Higgsfield.ai (Nano Banana Pro plan)
+✅ Tài khoản Kling.ai (hoặc Cinema Studio 3.0)
+✅ Character "TaiOn" (hoặc character brand của bạn) đã setup sẵn
+✅ Browser Chrome/Firefox đã đăng nhập cả 2 site
+✅ Python + pyautogui + Pillow cài trên máy local
+```
+
+---
+
+## 8. KPIs
+
+| Metric                 | Target          |
+|------------------------|-----------------|
+| Time-to-campaign       | < 20 phút       |
+| Images generated       | 24 / run        |
+| Images selected        | ≥ 5 / run       |
+| Videos created         | ≥ 3 / run       |
+| Human intervention     | 0 (chỉ press Start) |

@@ -1,237 +1,220 @@
+"""
+FashionMarketingAgent v2 — Computer Use architecture.
+
+Instead of calling Higgsfield/Kling REST APIs, this agent uses Claude Computer Use
+to operate the actual browser UI — exactly as demonstrated by @taion_aiwork.
+"""
 import json
 import time
-import zipfile
-from datetime import datetime
 from pathlib import Path
 
+from ..computer_use.agent import ComputerUseAgent
 from ..integrations.claude_client import ClaudeVisionClient
-from ..integrations.higgsfield import HiggsfieldClient
-from ..integrations.kling import KlingClient
 from ..prompts.brand_research import BRAND_RESEARCH_PROMPT
-from ..prompts.image_prompt_generator import build_image_prompt
-from .evaluator import ImageEvaluator
+from ..prompts.system_prompt import MARKETING_AGENT_SYSTEM_PROMPT, BRAND_ANALYSIS_SYSTEM
+from ..prompts.image_prompt_generator import STYLE_ENVIRONMENTS
 
 
 class FashionMarketingAgent:
+    """
+    Orchestrates the end-to-end fashion marketing campaign.
+
+    Flow:
+      1. Analyze product images (Claude Vision — no browser)
+      2. Generate style prompts (Claude text — no browser)
+      3. Open Higgsfield → generate images → evaluate → download  (Computer Use)
+      4. Open Kling → generate videos → download                   (Computer Use)
+      5. Print summary
+    """
+
     def __init__(
         self,
         output_dir: Path,
+        character_name: str = "TaiOn",
+        num_styles: int = 3,
+        generations_per_style: int = 24,
         score_threshold: float = 7.0,
-        images_per_style: int = 4,
+        verbose: bool = True,
     ):
         self.output_dir = output_dir
+        self.character_name = character_name
+        self.num_styles = num_styles
+        self.generations_per_style = generations_per_style
         self.score_threshold = score_threshold
-        self.images_per_style = images_per_style
+        self.verbose = verbose
 
-        self.claude = ClaudeVisionClient()
-        self.higgsfield = HiggsfieldClient()
-        self.kling = KlingClient()
-        self.evaluator = ImageEvaluator(self.claude, score_threshold)
+        self._vision = ClaudeVisionClient()
+        self._cu_agent = ComputerUseAgent(verbose=verbose)
+        output_dir.mkdir(parents=True, exist_ok=True)
 
-        self._setup_dirs()
-
-    def _setup_dirs(self):
-        for subdir in ["images/raw", "images/selected", "videos"]:
-            (self.output_dir / subdir).mkdir(parents=True, exist_ok=True)
-
-    def run(self, product_images: list[str], brand_name: str | None = None) -> Path:
+    def run(self, product_images: list[str], brand_name: str | None = None) -> None:
         start = time.time()
-        print(f"\n{'='*60}")
-        print("  AI FASHION MARKETING AGENT")
-        print(f"{'='*60}\n")
+        self._print_header()
 
-        # Step 1: Brand research
-        print("[1/6] Analyzing brand & visual identity...")
-        brand_brief = self._research_brand(product_images[0], brand_name)
+        # ── Step 1: Brand analysis (no browser) ─────────────────────────────
+        self._log(1, "Analyzing brand & visual identity...")
+        brand_brief = self._analyze_brand(product_images[0], brand_name)
         self._save_json(brand_brief, "brand_brief.json")
-        print(f"      Brand: {brand_brief['brand_name']} | Style: {brand_brief['style_category']}\n")
+        self._log(1, f"Brand: {brand_brief['collection_name']} | Style: {brand_brief['style_category']}")
 
-        # Step 2: Prompt generation
-        print("[2/6] Generating style prompts...")
+        # ── Step 2: Build prompts (no browser) ──────────────────────────────
+        self._log(2, "Building style prompts...")
         prompts = self._build_prompts(brand_brief)
-        self._save_json({"styles": prompts}, "prompts.json")
-        print(f"      {len(prompts)} style prompts created\n")
+        self._save_json({"prompts": prompts}, "prompts.json")
+        self._log(2, f"{len(prompts)} prompts ready")
 
-        # Step 3: Image generation
-        print("[3/6] Generating images with Higgsfield...")
-        all_image_paths = self._generate_images(prompts)
-        total_generated = sum(len(p) for p in all_image_paths.values())
-        print(f"      {total_generated} images generated\n")
+        # ── Step 3: Higgsfield — image generation (Computer Use) ─────────────
+        self._log(3, "Starting Higgsfield image generation (Computer Use)...")
+        higgsfield_instruction = self._build_higgsfield_instruction(brand_brief, prompts)
+        self._cu_agent.run(
+            instruction=higgsfield_instruction,
+            system_prompt=MARKETING_AGENT_SYSTEM_PROMPT,
+            context_images=product_images,
+        )
+        self._log(3, "Higgsfield generation + selection complete")
 
-        # Step 4: Evaluation & selection
-        print("[4/6] Evaluating images with Claude Vision...")
-        selected_dir = self.output_dir / "images/selected"
-        eval_results, selected_paths = self._evaluate_and_select(all_image_paths, brand_brief, selected_dir)
-        self._save_json(eval_results, "evaluation_report.json")
-        print(f"      {len(selected_paths)} / {total_generated} images selected (threshold: {self.score_threshold})\n")
+        # ── Step 4: Kling — video generation (Computer Use) ──────────────────
+        downloaded_images = list((self.output_dir).glob("*.jpg")) + list((self.output_dir).glob("*.png"))
+        if downloaded_images:
+            self._log(4, f"Generating videos for {len(downloaded_images)} selected images (Computer Use)...")
+            kling_instruction = self._build_kling_instruction(downloaded_images, brand_brief)
+            self._cu_agent.run(
+                instruction=kling_instruction,
+                system_prompt=MARKETING_AGENT_SYSTEM_PROMPT,
+            )
+            self._log(4, "Kling video generation complete")
+        else:
+            self._log(4, "No downloaded images found — skipping video generation")
 
-        # Step 5: Video generation
-        print("[5/6] Generating videos with Kling 3.0...")
-        video_results = self._generate_videos(selected_paths)
-        successful_videos = [v for v in video_results if v.success]
-        print(f"      {len(successful_videos)} videos created\n")
-
-        # Step 6: Package
-        print("[6/6] Packaging campaign...")
-        report_path = self._write_campaign_report(brand_brief, eval_results, video_results)
-        zip_path = self._zip_output(brand_brief["brand_name"])
-
+        # ── Summary ─────────────────────────────────────────────────────────
         elapsed = time.time() - start
-        print(f"\n{'='*60}")
-        print("  CAMPAIGN COMPLETE")
-        print(f"  Images selected : {len(selected_paths)} / {total_generated}")
-        print(f"  Videos created  : {len(successful_videos)}")
-        print(f"  Total runtime   : {elapsed/60:.1f}m")
-        print(f"  Output          : {zip_path.name}")
-        print(f"{'='*60}\n")
+        images = list(self.output_dir.glob("*.jpg")) + list(self.output_dir.glob("*.png"))
+        videos = list(self.output_dir.glob("*.mp4"))
+        self._print_summary(len(images), len(videos), elapsed)
 
-        return zip_path
+    # ── Private helpers ──────────────────────────────────────────────────────
 
-    def _research_brand(self, image_path: str, brand_name: str | None) -> dict:
-        brief = self.claude.analyze_image_as_json(image_path, BRAND_RESEARCH_PROMPT)
+    def _analyze_brand(self, image_path: str, brand_name: str | None) -> dict:
+        brief = self._vision.analyze_image_as_json(
+            image_path,
+            BRAND_RESEARCH_PROMPT,
+        )
         if brand_name:
-            brief["brand_name"] = brand_name
+            brief["collection_name"] = brand_name
+        brief.setdefault("preferred_character", self.character_name)
         return brief
 
-    def _build_prompts(self, brand_brief: dict) -> list[dict]:
-        product_desc = (
-            f"{brand_brief['style_category']} fashion item in {', '.join(brand_brief['color_palette'][:2])}"
-        )
-        model_desc = brand_brief["target_audience"]
-        mood = ", ".join(brand_brief["mood"])
-        prompts = []
+    def _build_prompts(self, brief: dict) -> list[dict]:
+        style_keys = list(STYLE_ENVIRONMENTS.keys())[: self.num_styles]
+        key_pieces_str = ", ".join(brief.get("key_pieces", ["fashion outfit"]))
+        mood_str = ", ".join(brief.get("mood", ["stylish"]))
 
-        for i, style in enumerate(brand_brief["recommended_styles"], 1):
-            style_slug = style["name"]
-            prompt_text, neg_prompt = build_image_prompt(product_desc, model_desc, mood, style_slug)
+        prompts = []
+        for style_key in style_keys:
+            env = STYLE_ENVIRONMENTS[style_key]
+            prompt_text = (
+                f"{brief['preferred_character']}, full body shot, "
+                f"wearing {key_pieces_str}, "
+                f"{env['environment']}, {env['lighting']}, "
+                f"shot on {env['camera']}, {env['visual_style']}, "
+                f"{mood_str} mood, ultra-realistic, 8K resolution, "
+                f"fashion editorial quality, sharp fabric texture details, "
+                f"no watermark, no text overlay"
+            )
             prompts.append({
-                "style_id": f"s{i:03d}",
-                "style_name": style_slug,
-                "display_name": style.get("display_name", style_slug),
+                "style_key": style_key,
+                "display_name": style_key.replace("_", " ").title(),
                 "prompt": prompt_text,
-                "negative_prompt": neg_prompt,
-                "higgsfield_params": {
-                    "width": 1080,
-                    "height": 1350,
-                    "steps": 30,
-                    "cfg_scale": 7.5,
-                    "num_images": self.images_per_style,
-                },
+                "negative_prompt": (
+                    "blurry, low quality, distorted limbs, wrong anatomy, extra fingers, "
+                    "watermark, overexposed, underexposed, generic stock photo feel"
+                ),
             })
         return prompts
 
-    def _generate_images(self, prompts: list[dict]) -> dict[str, list[str]]:
-        all_paths: dict[str, list[str]] = {}
-        for i, style in enumerate(prompts, 1):
-            raw_dir = self.output_dir / "images/raw" / style["style_id"]
-            result = self.higgsfield.generate(
-                prompt=style["prompt"],
-                negative_prompt=style["negative_prompt"],
-                style_id=style["style_id"],
-                output_dir=raw_dir,
-                **style["higgsfield_params"],
-            )
-            status = "✓" if result.success else f"✗ ({result.error})"
-            n = len(result.image_paths)
-            print(f"      [{i}/{len(prompts)}] {style['display_name']}: {n} images {status}")
-            all_paths[style["style_id"]] = result.image_paths
-        return all_paths
+    def _build_higgsfield_instruction(self, brief: dict, prompts: list[dict]) -> str:
+        prompts_block = "\n\n".join(
+            f"Style {i+1}: {p['display_name']}\nPrompt: {p['prompt']}\nNegative: {p['negative_prompt']}"
+            for i, p in enumerate(prompts)
+        )
+        download_dir = str(self.output_dir.resolve())
+        return f"""You are running the Higgsfield image generation phase of a fashion campaign.
 
-    def _evaluate_and_select(
-        self,
-        all_image_paths: dict[str, list[str]],
-        brand_brief: dict,
-        selected_dir: Path,
-    ) -> tuple[list[dict], list[str]]:
-        all_results = []
-        for style_id, paths in all_image_paths.items():
-            results = self.evaluator.evaluate_batch(paths, brand_brief, selected_dir)
-            all_results.extend(results)
+Collection: {brief.get('collection_name', 'Fashion Collection')}
+Character to use: {brief.get('preferred_character', self.character_name)}
+Save all downloads to: {download_dir}
+Generations per style: {self.generations_per_style}
+Image selection threshold: {self.score_threshold}/10
 
-        selected = [r["image_path"] for r in all_results if "SELECT" in r["recommendation"]]
+Here are the {len(prompts)} prompts to run (one per style):
+{prompts_block}
 
-        if len(selected) < 3:
-            print("      < 3 images passed threshold — applying fallback (6.5)...")
-            extras = self.evaluator.lower_threshold_and_reselect(all_results, selected_dir)
-            selected += [r["image_path"] for r in extras]
+For each style:
+1. Navigate to https://higgsfield.ai (or switch to its tab if already open)
+2. Select character "{brief.get('preferred_character', self.character_name)}" from the character dropdown
+3. Triple-click the prompt field, then type the style prompt exactly
+4. Triple-click the negative prompt field, then type the negative prompt
+5. Enable Boost Speed
+6. Set generations to {self.generations_per_style}
+7. Click Generate and wait for the full grid to appear
+8. Take a screenshot of the results
+9. Evaluate each image — select those scoring ≥ {self.score_threshold}/10
+10. Right-click each selected image → Save to {download_dir}
+    Name format: style_{{style_number}}_{{image_number:02d}}.jpg
+11. Proceed to the next style
 
-        return all_results, selected
+After all styles are done, report: how many images were generated, how many selected, and list their filenames."""
 
-    def _generate_videos(self, selected_paths: list[str]) -> list:
-        video_dir = self.output_dir / "videos"
-        results = []
-        for i, image_path in enumerate(selected_paths, 1):
-            style_name = Path(image_path).parent.parent.name
-            result = self.kling.generate_video(image_path, style_name, video_dir)
-            status = "✓" if result.success else f"✗ ({result.error})"
-            print(f"      [{i}/{len(selected_paths)}] {Path(image_path).name} → video {status}")
-            results.append(result)
-        return results
+    def _build_kling_instruction(self, image_paths: list[Path], brief: dict) -> str:
+        files_list = "\n".join(f"- {p.name}" for p in image_paths[:5])
+        download_dir = str(self.output_dir.resolve())
+        return f"""You are running the Kling video generation phase of a fashion campaign.
 
-    def _write_campaign_report(
-        self, brand_brief: dict, eval_results: list[dict], video_results: list
-    ) -> Path:
-        date_str = datetime.now().strftime("%Y-%m-%d")
-        lines = [
-            f"# Campaign Report — {brand_brief['brand_name']} — {date_str}\n",
-            "## Brand Brief\n",
-            f"- **Style:** {brand_brief['style_category']}",
-            f"- **Audience:** {brand_brief['target_audience']}",
-            f"- **Mood:** {', '.join(brand_brief['mood'])}\n",
-            "## Selected Images\n",
-            "| # | File | Score | Notes |",
-            "|---|------|-------|-------|",
-        ]
-        selected = [r for r in eval_results if "SELECT" in r["recommendation"]]
-        for i, r in enumerate(selected, 1):
-            fname = Path(r["image_path"]).name
-            score = f"{r['weighted_total']:.1f}"
-            lines.append(f"| {i} | {fname} | {score} | {r.get('notes', '')} |")
+Downloaded images to process (use up to 5):
+{files_list}
 
-        lines += [
-            "\n## Video Assets\n",
-            "| # | Video | Source Image |",
-            "|---|-------|--------------|",
-        ]
-        for i, v in enumerate(video_results, 1):
-            if v.success:
-                lines.append(f"| {i} | {Path(v.video_path).name} | {Path(v.image_path).name} |")
+All files are in: {download_dir}
+Save all videos to the same directory: {download_dir}
 
-        lines += [
-            "\n## Platform Recommendations\n",
-            "- **TikTok:** Use videos with dynamic motion (handheld / parallax styles)",
-            "- **Instagram Feed:** Use best composition images (score ≥ 8.0)",
-            "- **Instagram Story:** Crop selected images to 9:16 ratio",
-            "- **Facebook Ads:** Pair editorial images with clean studio shots for A/B\n",
-            "## Suggested Captions\n",
-            f"**{brand_brief['style_category'].title()} Style:**",
-            f'> "{brand_brief["mood"][0].title()}. Bold. {brand_brief["brand_name"]}." #OOTD #FashionCampaign',
-        ]
+For each image:
+1. Navigate to https://kling.ai (or Cinema Studio 3.0)
+2. Click "Image to Video"
+3. Upload the image file from {download_dir}
+4. Choose a motion type based on the filename:
+   - studio  → "Subtle zoom"
+   - outdoor → "Parallax"
+   - urban   → "Handheld"
+   - editorial → "Slow dolly"
+   - golden  → "Slow zoom in"
+   - (default) → "Slow zoom in"
+5. Set duration to 5 seconds
+6. Click Generate and wait (take a screenshot every 20s to check progress)
+7. Click Download when done
+8. Name the video: same stem as the image + .mp4
 
-        report_path = self.output_dir / "campaign_report.md"
-        report_path.write_text("\n".join(lines))
-        return report_path
+After all videos are done, report the filenames of all videos created."""
 
-    def _zip_output(self, brand_name: str) -> Path:
-        date_str = datetime.now().strftime("%Y%m%d")
-        safe_name = brand_name.replace(" ", "_")
-        zip_path = self.output_dir.parent / f"campaign_{safe_name}_{date_str}.zip"
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            for file in self.output_dir.rglob("*"):
-                if file.is_file():
-                    zf.write(file, file.relative_to(self.output_dir.parent))
-        return zip_path
+    def _save_json(self, data: dict, filename: str):
+        (self.output_dir / filename).write_text(json.dumps(data, indent=2, ensure_ascii=False))
 
-    def _save_json(self, data: dict | list, filename: str):
-        path = self.output_dir / filename
-        path.write_text(json.dumps(data, indent=2, ensure_ascii=False))
+    def _log(self, step: int, msg: str):
+        if self.verbose:
+            print(f"[{step}/4] {msg}")
 
-    def close(self):
-        self.higgsfield.close()
-        self.kling.close()
+    def _print_header(self):
+        print(f"\n{'='*60}")
+        print("  AI FASHION MARKETING AGENT  (Computer Use v2)")
+        print(f"{'='*60}\n")
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        self.close()
+    def _print_summary(self, n_images: int, n_videos: int, elapsed: float):
+        print(f"\n{'='*60}")
+        print("  CAMPAIGN COMPLETE")
+        print(f"  Images downloaded : {n_images}")
+        print(f"  Videos created    : {n_videos}")
+        print(f"  Total runtime     : {elapsed/60:.1f} minutes")
+        print(f"  Output directory  : {self.output_dir}")
+        print(f"\n  Next steps:")
+        print("  • TikTok / Reels  → use videos (already 9:16)")
+        print("  • Instagram Feed  → use editorial + studio images")
+        print("  • A/B test        → pair 2 images same outfit, different style")
+        print(f"{'='*60}\n")

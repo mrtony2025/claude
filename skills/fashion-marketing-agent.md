@@ -1,266 +1,253 @@
-# Skill: AI Fashion Marketing Agent
-**Trigger:** User uploads product image(s) and asks for a marketing campaign, content generation, or photo/video shoot simulation.
+# Skill: AI Fashion Marketing Agent (Computer Use)
+**Version:** 2.0 — Architecture: Claude Computer Use + Higgsfield UI + Kling UI
+**Trigger:** User provides product image(s) and asks for a marketing campaign.
 
 ---
 
 ## When to invoke this skill
 
-Invoke when the user says any of:
+Invoke when user says:
 - "Tạo campaign cho sản phẩm này"
-- "Generate marketing content / photo shoot"
 - "Chạy AI marketing agent"
-- "Tạo ảnh + video quảng cáo"
+- "Tạo ảnh + video quảng cáo tự động"
 - `/fashion-campaign` or `/marketing-agent`
 
 ---
 
-## Skill execution steps
+## Architecture overview
 
-Follow these steps **in order**. Do NOT skip steps. Mark progress after each step.
+This skill uses **Claude Computer Use** (not direct API calls to Higgsfield/Kling).
+Claude controls an actual browser window — exactly as shown in the @taion_aiwork demo.
 
-### STEP 1 — Receive & validate inputs
+```
+User instruction
+      ↓
+Claude (Opus 4.7 + computer_20250124 tool)
+      ↓ screenshot → decide → act → screenshot → repeat
+   Browser
+   ├── higgsfield.ai  →  generate 24 images
+   └── kling.ai       →  generate 5 videos
+```
+
+**Key Computer Use log patterns (as seen in demo):**
+- `Triple-clicked at (x, y)` → select all text in prompt field before typing
+- `Typed 'TaiOn, full body shot…'` → Claude types the full prompt itself
+- `Successfully captured screenshot of region…` → Claude reads its own output visually
+
+---
+
+## Pre-flight checklist (verify before starting)
 
 ```python
-# Required
-product_images: list[str]  # paths or URLs to product images (1–5)
-
-# Optional (ask user if missing, use defaults if they say "auto")
-brand_name: str            # default: inferred from image
-style_brief: str           # default: auto-detect from image
-target_platform: list[str] # default: ["tiktok", "instagram"]
-num_styles: int            # default: 5
+# Confirm all of these are true before running:
+assert browser_logged_in("higgsfield.ai")   # session active
+assert browser_logged_in("kling.ai")        # session active
+assert character_exists("TaiOn")            # or user's custom character
+assert plan_supports_24_parallel()          # Nano Banana Pro or equivalent
+assert env_var_set("ANTHROPIC_API_KEY")
 ```
 
-Validate:
-- At least 1 image provided
-- Images are readable (not corrupt)
-- API keys present in environment (HIGGSFIELD_API_KEY, KLING_API_KEY, ANTHROPIC_API_KEY)
-
-If any key missing → print actionable error and halt.
+If any fails → print actionable fix and halt.
 
 ---
 
-### STEP 2 — Brand research & brief generation
+## Execution steps
 
-Use Claude vision to analyze each product image:
+### STEP 1 — Analyze product image (Claude Vision, no browser)
+
+Analyze the uploaded image **before** opening any browser:
 
 ```
-Analyze this fashion product image and return a JSON with:
+Prompt to Claude:
+"Analyze this fashion product image. Return JSON:
 {
-  "brand_name": "<inferred or provided>",
-  "style_category": "<luxury|streetwear|casual|athletic|minimalist|bohemian>",
-  "color_palette": ["<hex1>", "<hex2>", "<hex3>"],
-  "target_audience": "<description>",
-  "mood": ["<adj1>", "<adj2>", "<adj3>"],
-  "visual_references": ["<brand/campaign reference>"],
-  "avoid": ["<what NOT to include in visuals>"],
-  "recommended_styles": [
-    {"name": "<style name>", "description": "<1-line description>"}
-  ]
-}
-Return ONLY valid JSON.
+  'collection_name': '<name or inferred>',
+  'key_pieces': ['<item1>', '<item2>', ...],
+  'style_category': '<streetwear|luxury|casual|editorial|athletic>',
+  'color_palette': ['<color1>', '<color2>', '<color3>'],
+  'mood': ['<adj1>', '<adj2>', '<adj3>'],
+  'preferred_character': 'TaiOn',
+  'num_styles': 3
+}"
 ```
 
-Save output to `output/brand_brief.json`.
+Save as `brand_brief` in agent memory.
 
 ---
 
-### STEP 3 — Prompt generation
+### STEP 2 — Generate prompts (Claude text, no browser)
 
-For each recommended style, generate a Higgsfield-optimized prompt using this template:
+For each style (e.g. studio_clean, urban_street, editorial), generate:
 
+**Prompt template:**
 ```
-[PRODUCT DESCRIPTION]: {detailed description of the product from vision analysis},
-worn by {model_description based on target_audience},
-[ENVIRONMENT]: {environment matching style},
-[LIGHTING]: {lighting setup},
-[CAMERA]: {camera angle and lens},
-[STYLE]: {visual style descriptor},
-[MOOD]: {emotional tone},
-ultra-realistic, 8K resolution, fashion editorial quality, sharp fabric details,
-no watermark, no text overlay
+{character_name}, full body shot, wearing {outfit_description},
+{environment}, {lighting},
+shot on {camera}, {visual_style},
+{mood} mood, ultra-realistic, 8K, fashion editorial quality,
+sharp fabric texture details, no watermark
 ```
 
-Generate **negative prompt** for all:
+**Negative prompt (fixed):**
 ```
 blurry, low quality, distorted limbs, wrong anatomy, extra fingers,
-watermark, logo overlay, jpeg artifacts, overexposed, underexposed,
-wrong product color, missing product, generic stock photo feel
+watermark, overexposed, underexposed, generic stock photo
 ```
 
-Save to `output/prompts.json`:
-```json
-{
-  "styles": [
-    {
-      "style_id": "s001",
-      "style_name": "urban_street",
-      "prompt": "...",
-      "negative_prompt": "...",
-      "higgsfield_params": {
-        "width": 1080, "height": 1350,
-        "steps": 30, "cfg_scale": 7.5,
-        "num_images": 4
-      }
-    }
-  ]
-}
-```
+Store 3–5 prompts in `prompts_list[]`.
 
 ---
 
-### STEP 4 — Mass image generation (Higgsfield)
+### STEP 3 — Open Higgsfield and generate images (Computer Use)
 
-```python
-for style in styles:
-    for attempt in range(3):  # retry up to 3 times
-        response = higgsfield_client.generate(
-            prompt=style["prompt"],
-            negative_prompt=style["negative_prompt"],
-            **style["higgsfield_params"]
-        )
-        if response.success:
-            save_images(response.images, f"output/images/raw/{style['style_id']}/")
-            log_generation(style, response)
-            break
-        else:
-            wait(backoff=[5, 10, 20][attempt])
+Execute this **exact Computer Use sequence** for each prompt:
+
+```
+screenshot()
+→ navigate to https://higgsfield.ai (if not already open)
+→ screenshot() [confirm loaded]
+→ click character selector dropdown
+→ click "{character_name}" from list
+→ screenshot() [confirm character selected]
+→ triple_click(prompt_input_field)        ← IMPORTANT: select-all first
+→ type(prompt_text)
+→ click(negative_prompt_field)
+→ triple_click(negative_prompt_field)
+→ type(negative_prompt_text)
+→ click(boost_speed_toggle) if not active
+→ set generations count to 24
+→ click(generate_button)
+→ poll every 30s: screenshot() until grid appears
+→ final screenshot() of complete results grid
 ```
 
-Print progress: `[HIGGSFIELD] Style 2/5 — Generated 4 images ✓`
+After each screenshot of results: **evaluate immediately** (Step 4) before moving to next style.
 
 ---
 
-### STEP 5 — AI image evaluation & selection
+### STEP 4 — Evaluate and download (Computer Use + Vision)
 
-For each generated image, call Claude vision with this rubric:
+Pass the results-grid screenshot to Claude Vision:
 
 ```
-Score this fashion product image on a scale of 1-10 for each criterion:
-1. Brand alignment (does it match: {mood}, {style_category}?)
-2. Composition (rule of thirds, visual hierarchy, framing quality)
-3. Product visibility (is the fashion item clearly showcased?)
-4. Scroll-stop power (would this stop someone scrolling on Instagram/TikTok?)
-
+"This is a Higgsfield output grid. Number each image left-to-right, top-to-bottom.
+Score each 1–10 (brand fit 30%, composition 30%, product visibility 25%, scroll-stop 15%).
 Return JSON:
 {
-  "image_path": "...",
-  "scores": {
-    "brand_alignment": 8.5,
-    "composition": 7.0,
-    "product_visibility": 9.0,
-    "scroll_stop_power": 8.0
-  },
-  "weighted_total": 8.2,
-  "recommendation": "SELECT|SKIP",
-  "notes": "One-line observation"
-}
+  'selected': [{'index': N, 'score': X.X, 'row': R, 'col': C}],
+  'skip': [N, ...]
+}"
 ```
 
-Weighted total formula:
+Then for each selected image:
 ```
-total = (brand_alignment * 0.30) + (composition * 0.30) +
-        (product_visibility * 0.25) + (scroll_stop_power * 0.15)
+→ right_click(image at estimated coordinates)
+→ click("Save image as...")
+→ type("{style}_{index:02d}.jpg")
+→ key("Enter")
+→ screenshot() to confirm save dialog closed
 ```
 
-Select images with `weighted_total >= 7.0`. If fewer than 3 pass, lower threshold to 6.5 and flag for review.
-
-Copy selected images to `output/images/selected/`.
-Save `output/evaluation_report.json`.
+**Fallback if < 3 images selected:** Lower threshold to 6.5, re-select.
 
 ---
 
-### STEP 6 — Video generation (Kling 3.0)
+### STEP 5 — Generate videos (Computer Use)
 
-For each selected image, generate a video:
+For each downloaded image (up to 5):
+
+```
+→ navigate to https://kling.ai (or Cinema Studio 3.0)
+→ click("Image to Video")
+→ click("Upload") → select downloaded image file
+→ screenshot() [confirm upload success]
+→ select motion type based on style:
+    studio_clean  → "Subtle zoom"
+    urban_street  → "Handheld"
+    editorial     → "Slow dolly"
+    outdoor       → "Parallax"
+    golden_hour   → "Slow zoom in"
+→ set duration = 5s
+→ click("Generate")
+→ poll every 15s via screenshot until done
+→ click("Download")
+→ screenshot() [confirm download]
+```
+
+---
+
+### STEP 6 — Report completion
+
+After all downloads:
+
+```
+Print summary:
+  ✅ Campaign complete!
+  📸 Images selected : {n_selected} / 24
+  🎬 Videos created  : {n_videos}
+  ⏱  Total time      : {elapsed:.0f} minutes
+  📁 Files saved to  : {download_dir}
+
+Next steps:
+  • TikTok/Reels: use the videos (vertical format already)
+  • Instagram Feed: use editorial + studio images
+  • A/B test: pair 2 images from different styles same outfit
+```
+
+---
+
+## Error recovery
+
+| Error | Recovery |
+|-------|----------|
+| Browser not logged in | Pause, notify user to login, then resume |
+| Higgsfield generate fails | Screenshot error, re-click generate once |
+| All images score < 6.5 | Re-run with modified prompt (less restrictive) |
+| Kling upload fails | Retry upload, check file format (jpg/png only) |
+| Screenshot unreadable | Take fresh screenshot, re-analyze |
+| Computer Use action misses click target | Take screenshot to re-calibrate coordinates |
+
+---
+
+## Computer Use action reference
 
 ```python
-MOTION_PRESETS = {
-    "studio_clean":    {"motion_type": "subtle_zoom",     "strength": 0.3},
-    "outdoor":         {"motion_type": "parallax",         "strength": 0.5},
-    "urban_street":    {"motion_type": "handheld_shake",   "strength": 0.4},
-    "editorial":       {"motion_type": "slow_dolly",       "strength": 0.4},
-    "golden_hour":     {"motion_type": "slow_zoom_in",     "strength": 0.35},
-}
-
-for image in selected_images:
-    preset = MOTION_PRESETS.get(image.style_name, MOTION_PRESETS["editorial"])
-    kling_client.generate_video(
-        image_path=image.path,
-        duration=5,
-        fps=24,
-        resolution="1080x1350",
-        **preset
-    )
-```
-
-Save videos to `output/videos/`.
-
----
-
-### STEP 7 — Package & report
-
-Generate `output/campaign_report.md` with:
-- Summary table of all selected images + scores
-- Video asset list
-- Platform-specific recommendations
-- A/B test pairs (agent auto-pairs images of same style/different composition)
-- Suggested captions + hashtag sets per platform
-
-Zip entire output folder: `campaign_{brand_name}_{YYYYMMDD}.zip`
-
-Print final summary:
-```
-Campaign complete!
-  Images selected : 6 / 20 generated
-  Videos created  : 5
-  Total runtime   : 14m 32s
-  Output          : campaign_RightHip_20260423.zip
+# All supported actions (computer_20250124 tool)
+{"action": "screenshot"}
+{"action": "left_click",       "coordinate": [x, y]}
+{"action": "right_click",      "coordinate": [x, y]}
+{"action": "double_click",     "coordinate": [x, y]}
+{"action": "triple_click",     "coordinate": [x, y]}   # select all text
+{"action": "type",             "text": "..."}
+{"action": "key",              "text": "Return"}        # or "ctrl+a", "Escape"
+{"action": "scroll",           "coordinate": [x, y], "direction": "down", "amount": 3}
+{"action": "left_click_drag",  "start_coordinate": [x1,y1], "coordinate": [x2,y2]}
 ```
 
 ---
 
-## Error recovery playbook
-
-| Error                        | Recovery action                                              |
-|------------------------------|--------------------------------------------------------------|
-| Higgsfield timeout           | Retry 3x with backoff 5/10/20s, skip style if all fail      |
-| All images score < 6.5       | Re-generate that style with cfg_scale bumped to 8.5          |
-| Kling API error              | Log & skip video; still deliver images                       |
-| Claude vision parse error    | Retry with cleaner prompt; use score=6.0 as default fallback |
-| Missing API key              | Halt immediately with instruction to set env var             |
-
----
-
-## Output directory structure
-
-```
-output/
-├── brand_brief.json
-├── prompts.json
-├── evaluation_report.json
-├── campaign_report.md
-├── images/
-│   ├── raw/
-│   │   ├── s001_urban_street/
-│   │   └── s002_studio_clean/
-│   └── selected/
-│       ├── img_001.jpg
-│       └── ...
-└── videos/
-    ├── vid_001.mp4
-    └── ...
-```
-
----
-
-## Environment variables required
+## Required environment
 
 ```bash
-ANTHROPIC_API_KEY=sk-ant-...
-HIGGSFIELD_API_KEY=hf-...
-KLING_API_KEY=kling-...
-OUTPUT_DIR=./output          # optional, default: ./output
-MAX_IMAGES_PER_STYLE=4       # optional, default: 4
-SCORE_THRESHOLD=7.0          # optional, default: 7.0
+ANTHROPIC_API_KEY=sk-ant-...    # must have Computer Use enabled (Opus 4.7)
+
+# Browser setup (do once manually):
+# 1. Open Chrome
+# 2. Log in to higgsfield.ai
+# 3. Log in to kling.ai
+# 4. Set up "TaiOn" character on Higgsfield (or your brand character)
+# 5. Run: python main.py product.jpg
 ```
+
+---
+
+## Key differences from v1 (API-based)
+
+| | v1 | v2 (this skill) |
+|--|--|--|
+| Higgsfield access | REST API + key | Browser UI via Computer Use |
+| Kling access | REST API + key | Browser UI via Computer Use |
+| Setup complexity | High (API keys, SDKs) | Low (just login to sites) |
+| Customization | Limited to API params | Full UI access (any setting) |
+| Cost model | Per-image API fee | Monthly plan (Higgsfield) |
+| Debug method | Logs | Screenshots (visual) |
